@@ -1,25 +1,28 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useCartStore } from "@/lib/stores/cart.store";
+import { useWishlistStore } from "@/lib/stores/wishlist.store";
+import { useCart } from "@/context/CartContext";
 
-export default function LogoutButton() {
+export default function LogoutButton({ className = "btn" }: { className?: string }) {
   const router = useRouter();
+  const { refreshSessionAndCart } = useCart();
   const [loading, setLoading] = useState(false);
 
   async function handleLogout() {
     try {
       setLoading(true);
-      const res = await fetch("/api/auth/logout", {
-        method: "POST",
-      });
-
-      if (res.ok) {
-        router.push("/login");
-        router.refresh();
-      }
-    } catch (err) {
-      console.error("Logout failed:", err);
+      await fetch("/api/auth/logout", { method: "POST" });
+      // Clear only local guest/cache store; DB cart stays saved for next login
+      useCartStore.getState().clearCart();
+      useWishlistStore.getState().clear();
+      await refreshSessionAndCart();
+      router.push("/login");
+      router.refresh();
+    } catch {
+      // Ignore
     } finally {
       setLoading(false);
     }
@@ -27,18 +30,18 @@ export default function LogoutButton() {
 
   return (
     <button
+      type="button"
       onClick={handleLogout}
       disabled={loading}
-      className="btn"
+      className={className}
       style={{
         backgroundColor: "#ef4444",
         color: "#ffffff",
-        padding: "8px 16px",
-        borderRadius: "6px",
-        cursor: loading ? "not-allowed" : "pointer",
+        borderColor: "#ef4444",
+        cursor: loading ? "wait" : "pointer",
       }}
     >
-      {loading ? "Signing out..." : "Log Out"}
+      {loading ? "Logging out..." : "Logout"}
     </button>
   );
 }

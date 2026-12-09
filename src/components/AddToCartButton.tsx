@@ -1,43 +1,46 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { useCart, type NewCartItem } from "@/context/CartContext";
+import { useState } from "react";
+import { useCart } from "@/context/CartContext";
 
-type AddToCartButtonProps = {
-  product: NewCartItem;
+interface AddToCartButtonProps {
+  product: {
+    productId: string;
+    name: string;
+    price: number;
+    image: string;
+    variant?: string;
+    stock?: number;
+  };
   showQuantitySelector?: boolean;
-  maxStock?: number;
   fullWidth?: boolean;
-};
+}
 
 export default function AddToCartButton({
   product,
   showQuantitySelector = false,
-  maxStock,
   fullWidth = false,
 }: AddToCartButtonProps) {
-  const { items, addItem } = useCart();
+  const { addItem } = useCart();
   const [quantity, setQuantity] = useState(1);
   const [added, setAdded] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
-  }, []);
+  const isOutOfStock = typeof product.stock === "number" && product.stock <= 0;
 
-  const isOutOfStock = maxStock !== undefined && maxStock <= 0;
-  const existingItem = items.find((entry) => String(entry.id) === String(product.id));
-  const inCartCount = existingItem?.quantity ?? 0;
-
-  const handleAdd = () => {
+  function handleAdd() {
     if (isOutOfStock) return;
-    addItem(product, showQuantitySelector ? quantity : 1);
+    addItem({
+      productId: product.productId,
+      name: product.name,
+      price: product.price,
+      image: product.image,
+      variant: product.variant || "Standard",
+      stock: product.stock,
+      quantity,
+    });
     setAdded(true);
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => setAdded(false), 1400);
-  };
+    setTimeout(() => setAdded(false), 1500);
+  }
 
   return (
     <div
@@ -55,13 +58,17 @@ export default function AddToCartButton({
             onClick={() => setQuantity((q) => Math.max(1, q - 1))}
             aria-label="Decrease quantity"
           >
-      
+            -
           </button>
           <span>{quantity}</span>
           <button
             type="button"
             onClick={() =>
-              setQuantity((q) => (maxStock !== undefined ? Math.min(maxStock, q + 1) : q + 1))
+              setQuantity((q) =>
+                typeof product.stock === "number"
+                  ? Math.min(product.stock, q + 1)
+                  : q + 1
+              )
             }
             aria-label="Increase quantity"
           >
@@ -83,13 +90,7 @@ export default function AddToCartButton({
           borderColor: added ? "#16a34a" : undefined,
         }}
       >
-        {isOutOfStock
-          ? "Out of Stock"
-          : added
-          ? "Added to Cart"
-          : inCartCount > 0
-          ? `Add to Cart (${inCartCount})`
-          : "Add to Cart"}
+        {isOutOfStock ? "Out of Stock" : added ? "Added to Cart" : "Add to Cart"}
       </button>
     </div>
   );

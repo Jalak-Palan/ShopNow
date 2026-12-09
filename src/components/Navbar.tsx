@@ -4,30 +4,33 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { useCart } from "@/context/CartContext";
+import { useWishlistStore } from "@/lib/stores/wishlist.store";
+import LogoutButton from "@/components/LogoutButton";
 
 const navLinks = [
   { label: "Home", href: "/" },
-  { label: "Products", href: "/product" },
+  { label: "Products", href: "/products" },
   { label: "Categories", href: "/categories" },
-  { label: "Items", href: "/items" },
   { label: "Contact", href: "/contact" },
-  { label: "Dashboard", href: "/dashboard" },
+  { label: "About", href: "/about" },
 ];
 
 export default function Navbar() {
   const pathname = usePathname();
-  const [user, setUser] = useState<{ name?: string; email?: string } | null>(null);
+  const [user, setUser] = useState<{
+    name?: string;
+    email?: string;
+    role?: "USER" | "ADMIN";
+  } | null>(null);
   const { totalItems, isHydrated } = useCart();
+  const wishlistCount = useWishlistStore((s) => s.productIds.length);
+  const wishlistHydrated = useWishlistStore((s) => s.hasHydrated);
 
   useEffect(() => {
-    fetch("/api/auth/me")
+    fetch("/api/auth/me", { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
-        if (data?.user) {
-          setUser(data.user);
-        } else {
-          setUser(null);
-        }
+        setUser(data?.user || null);
       })
       .catch(() => setUser(null));
   }, [pathname]);
@@ -41,50 +44,50 @@ export default function Navbar() {
       <ul className="navbar-links">
         {navLinks.map((l) => (
           <li key={l.href}>
-            <Link href={l.href}>
-              {l.href === "/items" && isHydrated && totalItems > 0
-                ? `${l.label} (${totalItems})`
-                : l.label}
-            </Link>
+            <Link href={l.href}>{l.label}</Link>
           </li>
         ))}
+        {user?.role === "ADMIN" && (
+          <li>
+            <Link href="/admin" style={{ color: "#2563eb", fontWeight: 700 }}>
+              Admin Panel
+            </Link>
+          </li>
+        )}
       </ul>
 
       <div className="navbar-actions">
-        <Link href="/items" className="btn" style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+        <Link
+          href="/cart"
+          className="btn"
+          style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+        >
           <span>Cart</span>
           {isHydrated && totalItems > 0 && (
-            <span
-              style={{
-                background: "#2563eb",
-                color: "#fff",
-                borderRadius: "9999px",
-                padding: "1px 7px",
-                fontSize: "12px",
-                fontWeight: 700,
-                lineHeight: "18px",
-              }}
-            >
-              {totalItems}
-            </span>
+            <span className="nav-badge">{totalItems}</span>
           )}
         </Link>
+
         {user ? (
           <>
-            <span style={{ fontSize: "14px", color: "#374151", fontWeight: 500, alignSelf: "center" }}>
-              Hi, {user.name?.split(" ")[0] || "User"}
-            </span>
-            <Link href="/dashboard" className="btn btn-primary">
-              Dashboard
+            <Link href="/wishlist" className="btn">
+              Wishlist{wishlistHydrated && wishlistCount > 0 ? ` (${wishlistCount})` : ""}
             </Link>
+            <Link href="/orders" className="btn">
+              My Orders
+            </Link>
+            <Link href="/account" className="btn">
+              {user.name?.split(" ")[0] || "Account"}
+            </Link>
+            <LogoutButton />
           </>
         ) : (
           <>
             <Link href="/login" className="btn">
               Log In
             </Link>
-            <Link href="/signup" className="btn btn-primary">
-              Sign Up
+            <Link href="/register" className="btn btn-primary">
+              Register
             </Link>
           </>
         )}
