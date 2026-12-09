@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getCurrentPathname, getServerSession } from "@/lib/auth/session";
 import { ensureSeeded } from "@/lib/seed";
+import LogoutButton from "@/components/LogoutButton";
 
 export const dynamic = "force-dynamic";
 
@@ -19,9 +20,13 @@ export default async function AdminLayout({
 }: {
   children: React.ReactNode;
 }) {
+  const pathname = await getCurrentPathname("/admin");
+  if (pathname.startsWith("/admin/login")) {
+    return <>{children}</>;
+  }
+
   const session = await getServerSession();
   if (!session) {
-    const pathname = await getCurrentPathname("/admin");
     redirect(`/login?callbackUrl=${encodeURIComponent(pathname)}`);
   }
 
@@ -33,13 +38,14 @@ export default async function AdminLayout({
           <p className="auth-subtitle" style={{ marginBottom: "20px" }}>
             You do not have administrator permissions to access the Admin Panel.
           </p>
-          <div style={{ display: "flex", gap: "10px", justifyContent: "center" }}>
+          <div style={{ display: "flex", gap: "10px", justifyContent: "center", flexWrap: "wrap" }}>
             <Link href="/" className="btn btn-primary">
               Back to Storefront
             </Link>
             <Link href="/orders" className="btn">
               My Orders
             </Link>
+            <LogoutButton />
           </div>
         </div>
       </div>

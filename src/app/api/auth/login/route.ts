@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { connectToDatabase } from "@/lib/db";
+import { ensureSeeded } from "@/lib/seed";
 import User from "@/models/user";
 import { verifyPassword } from "@/lib/auth/password";
 import { signToken } from "@/lib/auth/jwt";
@@ -7,7 +8,7 @@ import { signToken } from "@/lib/auth/jwt";
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { email, password } = body;
+    const { email, password, portal } = body;
 
     if (!email || !password) {
       return Response.json(
@@ -17,8 +18,12 @@ export async function POST(request: Request) {
     }
 
     await connectToDatabase();
+    await ensureSeeded();
 
-    const user = await User.findOne({ email }).select("+passwordHash");
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const user = await User.findOne({ email: normalizedEmail }).select(
+      "+passwordHash"
+    );
 
     if (!user) {
       return Response.json(
@@ -33,6 +38,13 @@ export async function POST(request: Request) {
       return Response.json(
         { error: "Invalid credentials" },
         { status: 401 }
+      );
+    }
+
+    if (portal === "admin" && user.role !== "ADMIN") {
+      return Response.json(
+        { error: "Access denied: this account is not an Admin." },
+        { status: 403 }
       );
     }
 

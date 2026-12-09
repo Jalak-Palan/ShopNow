@@ -1,6 +1,6 @@
 import { connectToDatabase } from "@/lib/db";
 import Product from "@/models/product";
-import { MongooseUserModel } from "@/models/user";
+import User, { MongooseUserModel } from "@/models/user";
 import { hashPassword } from "@/lib/auth/password";
 
 const SEED_PRODUCTS = [
@@ -267,27 +267,39 @@ export async function ensureSeeded(): Promise<void> {
   seedPromise = (async () => {
     try {
       const { isFallback } = await connectToDatabase();
-      if (isFallback) return;
-
-      const existingProducts = await Product.countDocuments();
-      if (existingProducts === 0) {
-        await Product.insertMany(SEED_PRODUCTS, { ordered: false }).catch(() => {});
-      }
-
-      const adminCount = await MongooseUserModel.countDocuments({ role: "ADMIN" });
-      if (adminCount === 0) {
-        const existingAdminEmail = await MongooseUserModel.findOne({
+      if (isFallback) {
+        const existingFallbackAdmin = await User.findOne({
           email: "admin@shopnow.com",
         });
-        if (!existingAdminEmail) {
+        if (!existingFallbackAdmin) {
           const passwordHash = await hashPassword("Admin@123");
-          await MongooseUserModel.create({
+          await User.create({
             name: "ShopNow Admin",
             email: "admin@shopnow.com",
             passwordHash,
             role: "ADMIN",
           });
         }
+        seedPromise = null;
+        return;
+      }
+
+      const existingProducts = await Product.countDocuments();
+      if (existingProducts === 0) {
+        await Product.insertMany(SEED_PRODUCTS, { ordered: false }).catch(() => {});
+      }
+
+      const existingAdminEmail = await MongooseUserModel.findOne({
+        email: "admin@shopnow.com",
+      });
+      if (!existingAdminEmail) {
+        const passwordHash = await hashPassword("Admin@123");
+        await MongooseUserModel.create({
+          name: "ShopNow Admin",
+          email: "admin@shopnow.com",
+          passwordHash,
+          role: "ADMIN",
+        });
       }
     } catch (err) {
       console.error("[Seed] Failed:", err);
