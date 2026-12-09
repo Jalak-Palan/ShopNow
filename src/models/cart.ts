@@ -1,11 +1,11 @@
 import mongoose, { Schema, Model } from "mongoose";
 
 export interface ICartItem {
-  id: string | number;
-  title: string;
+  productId: string;
+  name: string;
   price: number;
-  thumbnail: string;
-  category: string;
+  image: string;
+  variant: string;
   quantity: number;
 }
 
@@ -19,11 +19,11 @@ export interface ICart {
 
 const CartItemSchema = new Schema<ICartItem>(
   {
-    id: { type: Schema.Types.Mixed, required: true },
-    title: { type: String, required: true, trim: true },
+    productId: { type: String, required: true, trim: true },
+    name: { type: String, required: true, trim: true },
     price: { type: Number, required: true, min: 0 },
-    thumbnail: { type: String, default: "" },
-    category: { type: String, default: "General" },
+    image: { type: String, default: "" },
+    variant: { type: String, default: "Standard", trim: true },
     quantity: { type: Number, required: true, min: 1 },
   },
   { _id: false }

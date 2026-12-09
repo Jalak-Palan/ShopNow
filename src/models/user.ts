@@ -24,7 +24,7 @@ const UserSchema = new Schema<IUser>(
   { timestamps: true }
 );
 
-const MongooseUserModel: Model<IUser> =
+export const MongooseUserModel: Model<IUser> =
   mongoose.models.User || mongoose.model<IUser>("User", UserSchema);
 
 // 2. Local File Fallback (Ensures development works even without a local MongoDB service)
@@ -70,9 +70,9 @@ export const User = {
         void fields;
         return queryObj;
       },
-      async then<TResult1 = any, TResult2 = never>(
-        onfulfilled?: ((value: any) => TResult1 | PromiseLike<TResult1>) | null,
-        onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | null
+      async then<TResult1 = unknown, TResult2 = never>(
+        onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
       ) {
         try {
           const users = ensureDataFile();
@@ -84,7 +84,7 @@ export const User = {
           });
 
           if (!found) {
-            return onfulfilled ? onfulfilled(null) : (null as any);
+            return onfulfilled ? onfulfilled(null) : (null as TResult1);
           }
 
           const userObj = {
@@ -95,7 +95,7 @@ export const User = {
             passwordHash: found.passwordHash,
           };
 
-          return onfulfilled ? onfulfilled(userObj) : (userObj as any);
+          return onfulfilled ? onfulfilled(userObj) : (userObj as unknown as TResult1);
         } catch (err) {
           if (onrejected) return onrejected(err);
           throw err;
@@ -103,7 +103,7 @@ export const User = {
       },
     };
 
-    return queryObj as any;
+    return queryObj as unknown as ReturnType<typeof MongooseUserModel.findOne>;
   },
 
   async create(data: { name: string; email: string; passwordHash: string; role?: "USER" | "ADMIN" }) {
@@ -148,6 +148,20 @@ export const User = {
       email: found.email,
       role: found.role,
     };
+  },
+
+  async countDocuments() {
+    if (!isUsingFallbackDb() && mongoose.connection.readyState === 1) {
+      return MongooseUserModel.countDocuments();
+    }
+    return ensureDataFile().length;
+  },
+
+  async findAll() {
+    if (!isUsingFallbackDb() && mongoose.connection.readyState === 1) {
+      return MongooseUserModel.find({}).sort({ createdAt: -1 }).lean();
+    }
+    return ensureDataFile();
   },
 };
 
