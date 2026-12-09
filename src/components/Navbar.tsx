@@ -13,6 +13,7 @@ const navLinks = [
   { label: "Categories", href: "/categories" },
   { label: "Contact", href: "/contact" },
   { label: "About", href: "/about" },
+  { label: "Admin", href: "/admin" },
 ];
 
 export default function Navbar() {
@@ -44,19 +45,26 @@ export default function Navbar() {
       <ul className="navbar-links">
         {navLinks.map((l) => (
           <li key={l.href}>
-            <Link href={l.href}>{l.label}</Link>
-          </li>
-        ))}
-        {user?.role === "ADMIN" && (
-          <li>
-            <Link href="/admin" style={{ color: "#2563eb", fontWeight: 700 }}>
-              Admin Panel
+            <Link
+              href={l.href}
+              style={
+                l.href === "/admin"
+                  ? { color: "#2563eb", fontWeight: 700 }
+                  : undefined
+              }
+            >
+              {l.label}
             </Link>
           </li>
-        )}
+        ))}
       </ul>
 
       <div className="navbar-actions">
+        {user?.role === "ADMIN" && (
+          <Link href="/admin" className="btn btn-primary">
+            Admin Panel
+          </Link>
+        )}
         <Link
           href="/cart"
           className="btn"
