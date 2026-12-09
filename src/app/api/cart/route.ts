@@ -1,231 +1,192 @@
+import mongoose from "mongoose";
 import { connectToDatabase } from "@/lib/db";
+import { getServerSession } from "@/lib/auth/session";
 import Cart, { type ICartItem } from "@/models/cart";
-import { attachGuestCookieIfNeeded, resolveCartOwner } from "@/lib/cart-owner";
+import Product from "@/models/product";
 
-function serializeItems(items: ICartItem[]) {
-  return items.map((item) => ({
-    id: item.id,
-    title: item.title,
-    price: item.price,
-    thumbnail: item.thumbnail,
-    category: item.category,
-    quantity: item.quantity,
-  }));
+interface IncomingCartItem {
+  productId: string;
+  variant?: string;
+  quantity: number;
+}
+
+async function sanitizeAndCapItems(rawItems: ICartItem[]) {
+  if (rawItems.length === 0) return [];
+
+  const validObjectIds = rawItems
+    .map((i) => i.productId)
+    .filter((id) => mongoose.Types.ObjectId.isValid(id));
+
+  if (validObjectIds.length === 0) return [];
+
+  const products = await Product.find({
+    _id: { $in: validObjectIds },
+    isActive: true,
+    stock: { $gt: 0 },
+  }).lean();
+
+  const productMap = new Map(products.map((p) => [String(p._id), p]));
+  const result: (ICartItem & { stock: number })[] = [];
+
+  for (const item of rawItems) {
+    const product = productMap.get(String(item.productId));
+    if (!product) continue;
+
+    const variant = item.variant || "Standard";
+    const qty = Math.min(Math.max(1, Math.floor(item.quantity)), product.stock);
+    if (qty < 1) continue;
+
+    const existingIdx = result.findIndex(
+      (r) => r.productId === String(product._id) && r.variant === variant
+    );
+    if (existingIdx >= 0) {
+      result[existingIdx].quantity = Math.min(
+        result[existingIdx].quantity + qty,
+        product.stock
+      );
+    } else {
+      result.push({
+        productId: String(product._id),
+        name: product.name,
+        price: product.price,
+        image: product.images[0] || "",
+        variant,
+        quantity: qty,
+        stock: product.stock,
+      });
+    }
+  }
+
+  return result;
 }
 
 export async function GET() {
   try {
+    const session = await getServerSession();
+    if (!session) {
+      return Response.json({ items: [], authenticated: false }, { status: 200 });
+    }
+
     const { isFallback } = await connectToDatabase();
     if (isFallback) {
-      return Response.json(
-        { error: "Database unavailable", items: [] },
-        { status: 503 }
-      );
+      return Response.json({ error: "Database unavailable", items: [] }, { status: 503 });
     }
 
-    const owner = await resolveCartOwner(false);
-    if (!owner.ownerKey) {
-      return Response.json({ items: [] }, { status: 200 });
+    const ownerKey = `user:${session.userId}`;
+    const cart = await Cart.findOne({ ownerKey });
+    if (!cart) {
+      return Response.json({ items: [], authenticated: true }, { status: 200 });
     }
 
-    let cart = await Cart.findOne({ ownerKey: owner.ownerKey });
-
-    // Merge guest cart into authenticated user's cart if both exist
-    if (owner.userId && owner.guestKey) {
-      const guestCart = await Cart.findOne({ ownerKey: owner.guestKey });
-      if (guestCart && guestCart.items.length > 0) {
-        const merged = cart ? [...cart.items] : [];
-        for (const gItem of guestCart.items) {
-          const idx = merged.findIndex((i) => String(i.id) === String(gItem.id));
-          if (idx >= 0) {
-            merged[idx].quantity += gItem.quantity;
-          } else {
-            merged.push(gItem);
-          }
-        }
-        cart = await Cart.findOneAndUpdate(
-          { ownerKey: owner.ownerKey },
-          { $set: { userId: owner.userId, items: merged } },
-          { upsert: true, new: true }
-        );
-        await Cart.deleteOne({ ownerKey: owner.guestKey });
-      }
+    const sanitized = await sanitizeAndCapItems(cart.items);
+    if (sanitized.length !== cart.items.length) {
+      cart.items = sanitized.map(({ productId, name, price, image, variant, quantity }) => ({
+        productId,
+        name,
+        price,
+        image,
+        variant,
+        quantity,
+      }));
+      await cart.save();
     }
 
-    return Response.json(
-      { items: cart ? serializeItems(cart.items) : [] },
-      { status: 200 }
-    );
+    return Response.json({ items: sanitized, authenticated: true }, { status: 200 });
   } catch (error) {
     console.error("GET /api/cart error:", error);
     return Response.json({ error: "Failed to load cart" }, { status: 500 });
   }
 }
 
-export async function POST(request: Request) {
+/**
+ * PUT /api/cart
+ * Merges guest cart items (from localStorage) into the user's DB cart on login,
+ * or replaces DB cart when `mode === "replace"`.
+ */
+export async function PUT(request: Request) {
   try {
-    const body = await request.json();
-    const { id, title, price, thumbnail = "", category = "General", quantity = 1 } = body;
-
-    if (
-      (typeof id !== "string" && typeof id !== "number") ||
-      typeof title !== "string" ||
-      !title.trim() ||
-      typeof price !== "number" ||
-      !Number.isFinite(price) ||
-      price < 0
-    ) {
-      return Response.json({ error: "Invalid item data" }, { status: 400 });
+    const session = await getServerSession();
+    if (!session) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
     }
-
-    const qty = Math.max(1, Math.floor(Number(quantity) || 1));
 
     const { isFallback } = await connectToDatabase();
     if (isFallback) {
       return Response.json({ error: "Database unavailable" }, { status: 503 });
     }
 
-    const owner = await resolveCartOwner(true);
-    await attachGuestCookieIfNeeded(owner.newSessionId);
+    const body = await request.json().catch(() => ({}));
+    const incoming: IncomingCartItem[] = Array.isArray(body?.items) ? body.items : [];
+    const mode: "merge" | "replace" = body?.mode === "replace" ? "replace" : "merge";
 
-    const cart = await Cart.findOne({ ownerKey: owner.ownerKey });
-    const items: ICartItem[] = cart ? [...cart.items] : [];
+    const ownerKey = `user:${session.userId}`;
+    const existingCart = await Cart.findOne({ ownerKey });
 
-    const existingIdx = items.findIndex((entry) => String(entry.id) === String(id));
-    if (existingIdx >= 0) {
-      items[existingIdx] = {
-        ...items[existingIdx],
-        quantity: items[existingIdx].quantity + qty,
-      };
-    } else {
-      items.push({
-        id,
-        title: title.trim(),
-        price,
-        thumbnail: typeof thumbnail === "string" ? thumbnail : "",
-        category: typeof category === "string" && category.trim() ? category.trim() : "General",
-        quantity: qty,
-      });
-    }
+    const combinedRaw: ICartItem[] =
+      mode === "replace"
+        ? incoming.map((i) => ({
+            productId: String(i.productId),
+            name: "",
+            price: 0,
+            image: "",
+            variant: i.variant || "Standard",
+            quantity: Number(i.quantity) || 1,
+          }))
+        : [
+            ...(existingCart?.items || []),
+            ...incoming.map((i) => ({
+              productId: String(i.productId),
+              name: "",
+              price: 0,
+              image: "",
+              variant: i.variant || "Standard",
+              quantity: Number(i.quantity) || 1,
+            })),
+          ];
 
-    const updated = await Cart.findOneAndUpdate(
-      { ownerKey: owner.ownerKey },
-      { $set: { userId: owner.userId, items } },
+    const sanitized = await sanitizeAndCapItems(combinedRaw);
+
+    await Cart.findOneAndUpdate(
+      { ownerKey },
+      {
+        $set: {
+          userId: session.userId,
+          items: sanitized.map(({ productId, name, price, image, variant, quantity }) => ({
+            productId,
+            name,
+            price,
+            image,
+            variant,
+            quantity,
+          })),
+        },
+      },
       { upsert: true, new: true }
     );
 
-    return Response.json(
-      { items: serializeItems(updated.items) },
-      { status: 200 }
-    );
+    return Response.json({ items: sanitized }, { status: 200 });
   } catch (error) {
-    console.error("POST /api/cart error:", error);
-    return Response.json({ error: "Failed to add item to cart" }, { status: 500 });
+    console.error("PUT /api/cart error:", error);
+    return Response.json({ error: "Failed to sync cart" }, { status: 500 });
   }
 }
 
-export async function PATCH(request: Request) {
+export async function DELETE() {
   try {
-    const body = await request.json();
-    const { id, action, quantity } = body;
-
-    if (typeof id !== "string" && typeof id !== "number") {
-      return Response.json({ error: "Item id is required" }, { status: 400 });
+    const session = await getServerSession();
+    if (!session) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const { isFallback } = await connectToDatabase();
-    if (isFallback) {
-      return Response.json({ error: "Database unavailable" }, { status: 503 });
-    }
-
-    const owner = await resolveCartOwner(false);
-    if (!owner.ownerKey) {
-      return Response.json({ items: [] }, { status: 200 });
-    }
-
-    const cart = await Cart.findOne({ ownerKey: owner.ownerKey });
-    if (!cart) {
-      return Response.json({ items: [] }, { status: 200 });
-    }
-
-    const nextItems = cart.items
-      .map((item) => {
-        if (String(item.id) !== String(id)) return item;
-        let nextQty = item.quantity;
-        if (action === "increase") nextQty += 1;
-        else if (action === "decrease") nextQty -= 1;
-        else if (typeof quantity === "number" && Number.isFinite(quantity)) {
-          nextQty = Math.floor(quantity);
-        }
-        return {
-          id: item.id,
-          title: item.title,
-          price: item.price,
-          thumbnail: item.thumbnail,
-          category: item.category,
-          quantity: nextQty,
-        };
-      })
-      .filter((item) => item.quantity > 0);
-
-    const updated = await Cart.findOneAndUpdate(
-      { ownerKey: owner.ownerKey },
-      { $set: { items: nextItems } },
-      { new: true }
+    await connectToDatabase();
+    await Cart.findOneAndUpdate(
+      { ownerKey: `user:${session.userId}` },
+      { $set: { items: [] } }
     );
 
-    return Response.json(
-      { items: updated ? serializeItems(updated.items) : [] },
-      { status: 200 }
-    );
-  } catch (error) {
-    console.error("PATCH /api/cart error:", error);
-    return Response.json({ error: "Failed to update cart" }, { status: 500 });
-  }
-}
-
-export async function DELETE(request: Request) {
-  try {
-    const { searchParams } = new URL(request.url);
-    const id = searchParams.get("id");
-
-    const { isFallback } = await connectToDatabase();
-    if (isFallback) {
-      return Response.json({ error: "Database unavailable" }, { status: 503 });
-    }
-
-    const owner = await resolveCartOwner(false);
-    if (!owner.ownerKey) {
-      return Response.json({ items: [] }, { status: 200 });
-    }
-
-    if (!id) {
-      await Cart.findOneAndUpdate(
-        { ownerKey: owner.ownerKey },
-        { $set: { items: [] } },
-        { new: true }
-      );
-      return Response.json({ items: [] }, { status: 200 });
-    }
-
-    const cart = await Cart.findOne({ ownerKey: owner.ownerKey });
-    if (!cart) {
-      return Response.json({ items: [] }, { status: 200 });
-    }
-
-    const nextItems = cart.items.filter((item) => String(item.id) !== String(id));
-    const updated = await Cart.findOneAndUpdate(
-      { ownerKey: owner.ownerKey },
-      { $set: { items: nextItems } },
-      { new: true }
-    );
-
-    return Response.json(
-      { items: updated ? serializeItems(updated.items) : [] },
-      { status: 200 }
-    );
+    return Response.json({ items: [] }, { status: 200 });
   } catch (error) {
     console.error("DELETE /api/cart error:", error);
-    return Response.json({ error: "Failed to remove item" }, { status: 500 });
+    return Response.json({ error: "Failed to clear cart" }, { status: 500 });
   }
 }

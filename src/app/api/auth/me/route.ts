@@ -1,7 +1,7 @@
-import { getAuthenticatedUser } from "@/lib/auth/get-user";
+import { getServerSession } from "@/lib/auth/session";
 
 export async function GET() {
-  const user = await getAuthenticatedUser();
+  const user = await getServerSession();
   if (!user) {
     return Response.json({ user: null }, { status: 200 });
   }

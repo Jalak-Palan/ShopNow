@@ -1,113 +1,103 @@
 "use client";
 
-import {
-  createContext,
-  useContext,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { createContext, useContext, useEffect, useState, useCallback } from "react";
 import { usePathname } from "next/navigation";
+import { useCartStore, type StoreCartItem } from "@/lib/stores/cart.store";
+import { useWishlistStore } from "@/lib/stores/wishlist.store";
+import { pushCartToServer, pushWishlistToServer } from "@/lib/sync-client";
+import { calculateOrderTotals } from "@/lib/pricing";
 
-export type CartItem = {
-  id: string | number;
-  title: string;
-  price: number;
-  thumbnail: string;
-  category: string;
-  quantity: number;
-};
-
-export type NewCartItem = Omit<CartItem, "quantity">;
-
-export type PlacedOrder = {
-  id: string;
-  items: CartItem[];
-  subtotal: number;
-  shipping: number;
-  tax: number;
-  total: number;
-  status: string;
-};
+export type CartItem = StoreCartItem;
 
 type CartContextValue = {
-  items: CartItem[];
+  items: StoreCartItem[];
   totalItems: number;
   subtotal: number;
+  shippingFee: number;
+  tax: number;
+  total: number;
   isHydrated: boolean;
-  addItem: (item: NewCartItem, quantity?: number) => void;
-  increase: (id: string | number) => void;
-  decrease: (id: string | number) => void;
-  remove: (id: string | number) => void;
+  isAuthenticated: boolean;
+  addItem: (
+    item: Omit<StoreCartItem, "quantity"> & { quantity?: number }
+  ) => void;
+  increase: (productId: string, variant?: string) => void;
+  decrease: (productId: string, variant?: string) => void;
+  remove: (productId: string, variant?: string) => void;
   clearCart: () => void;
-  checkout: () => Promise<PlacedOrder>;
-  refreshCart: () => Promise<void>;
+  toggleWishlist: (productId: string) => boolean;
+  refreshSessionAndCart: () => Promise<void>;
 };
-
-const STORAGE_KEY = "shopnow_cart";
 
 const CartContext = createContext<CartContextValue | null>(null);
 
-function saveLocalCache(items: CartItem[]) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
-  } catch {
-    // Ignore storage errors
-  }
-}
-
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const [items, setItems] = useState<CartItem[]>([]);
-  const [isHydrated, setIsHydrated] = useState(false);
+  const items = useCartStore((s) => s.items);
+  const hasHydrated = useCartStore((s) => s.hasHydrated);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
 
-  const refreshCart = useCallback(async () => {
+  const refreshSessionAndCart = useCallback(async () => {
     try {
-      const res = await fetch("/api/cart", { cache: "no-store" });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.items)) {
-          setItems(data.items);
-          saveLocalCache(data.items);
-          setIsHydrated(true);
-          return;
+      const meRes = await fetch("/api/auth/me", { cache: "no-store" });
+      const meData = meRes.ok ? await meRes.json() : { user: null };
+      const loggedIn = Boolean(meData?.user);
+      setIsAuthenticated(loggedIn);
+
+      if (loggedIn) {
+        const [cartRes, wishRes] = await Promise.all([
+          fetch("/api/cart", { cache: "no-store" }),
+          fetch("/api/wishlist", { cache: "no-store" }),
+        ]);
+        if (cartRes.ok) {
+          const cartData = await cartRes.json();
+          if (Array.isArray(cartData.items)) {
+            useCartStore.getState().setItems(cartData.items);
+          }
+        }
+        if (wishRes.ok) {
+          const wishData = await wishRes.json();
+          if (Array.isArray(wishData.productIds)) {
+            useWishlistStore.getState().setProductIds(wishData.productIds);
+          }
         }
       }
     } catch {
-      // Fallback to localStorage cache if network fails
+      // Ignore transient fetch errors
     }
-
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          setItems(parsed);
-        }
-      }
-    } catch {
-      // Ignore parse errors
-    }
-    setIsHydrated(true);
   }, []);
 
   useEffect(() => {
     let active = true;
-    fetch("/api/cart", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : { user: null }))
+      .then(async (meData) => {
         if (!active) return;
-        if (data && Array.isArray(data.items)) {
-          setItems(data.items);
-          saveLocalCache(data.items);
+        const loggedIn = Boolean(meData?.user);
+        setIsAuthenticated(loggedIn);
+
+        if (loggedIn) {
+          const [cartRes, wishRes] = await Promise.all([
+            fetch("/api/cart", { cache: "no-store" }),
+            fetch("/api/wishlist", { cache: "no-store" }),
+          ]);
+          if (!active) return;
+          if (cartRes.ok) {
+            const cartData = await cartRes.json();
+            if (Array.isArray(cartData.items)) {
+              useCartStore.getState().setItems(cartData.items);
+            }
+          }
+          if (wishRes.ok) {
+            const wishData = await wishRes.json();
+            if (Array.isArray(wishData.productIds)) {
+              useWishlistStore.getState().setProductIds(wishData.productIds);
+            }
+          }
         }
       })
       .catch(() => {
-        // Ignore and fallback below
-      })
-      .finally(() => {
-        if (active) setIsHydrated(true);
+        // Ignore transient fetch errors
       });
 
     return () => {
@@ -115,175 +105,96 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     };
   }, [pathname]);
 
-  const addItem = useCallback((item: NewCartItem, quantity = 1) => {
-    const qty = Math.max(1, Math.floor(quantity));
+  const addItem = useCallback(
+    (item: Omit<StoreCartItem, "quantity"> & { quantity?: number }) => {
+      useCartStore.getState().addItem(item);
+      if (isAuthenticated) {
+        void pushCartToServer(useCartStore.getState().items);
+      }
+    },
+    [isAuthenticated]
+  );
 
-    setItems((prev) => {
-      const existing = prev.find((entry) => String(entry.id) === String(item.id));
-      const next = existing
-        ? prev.map((entry) =>
-            String(entry.id) === String(item.id)
-              ? { ...entry, quantity: entry.quantity + qty }
-              : entry
-          )
-        : [...prev, { ...item, quantity: qty }];
-      saveLocalCache(next);
-      return next;
-    });
+  const increase = useCallback(
+    (productId: string, variant = "Standard") => {
+      useCartStore.getState().increaseQuantity(productId, variant);
+      if (isAuthenticated) {
+        void pushCartToServer(useCartStore.getState().items);
+      }
+    },
+    [isAuthenticated]
+  );
 
-    fetch("/api/cart", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...item, quantity: qty }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data && Array.isArray(data.items)) {
-          setItems(data.items);
-          saveLocalCache(data.items);
-        }
-      })
-      .catch(() => {});
-  }, []);
+  const decrease = useCallback(
+    (productId: string, variant = "Standard") => {
+      useCartStore.getState().decreaseQuantity(productId, variant);
+      if (isAuthenticated) {
+        void pushCartToServer(useCartStore.getState().items);
+      }
+    },
+    [isAuthenticated]
+  );
 
-  const increase = useCallback((id: string | number) => {
-    setItems((prev) => {
-      const next = prev.map((item) =>
-        String(item.id) === String(id) ? { ...item, quantity: item.quantity + 1 } : item
-      );
-      saveLocalCache(next);
-      return next;
-    });
-
-    fetch("/api/cart", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, action: "increase" }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data && Array.isArray(data.items)) {
-          setItems(data.items);
-          saveLocalCache(data.items);
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  const decrease = useCallback((id: string | number) => {
-    setItems((prev) => {
-      const next = prev
-        .map((item) =>
-          String(item.id) === String(id) ? { ...item, quantity: item.quantity - 1 } : item
-        )
-        .filter((item) => item.quantity > 0);
-      saveLocalCache(next);
-      return next;
-    });
-
-    fetch("/api/cart", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, action: "decrease" }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data && Array.isArray(data.items)) {
-          setItems(data.items);
-          saveLocalCache(data.items);
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  const remove = useCallback((id: string | number) => {
-    setItems((prev) => {
-      const next = prev.filter((item) => String(item.id) !== String(id));
-      saveLocalCache(next);
-      return next;
-    });
-
-    fetch(`/api/cart?id=${encodeURIComponent(String(id))}`, {
-      method: "DELETE",
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data && Array.isArray(data.items)) {
-          setItems(data.items);
-          saveLocalCache(data.items);
-        }
-      })
-      .catch(() => {});
-  }, []);
+  const remove = useCallback(
+    (productId: string, variant = "Standard") => {
+      useCartStore.getState().removeItem(productId, variant);
+      if (isAuthenticated) {
+        void pushCartToServer(useCartStore.getState().items);
+      }
+    },
+    [isAuthenticated]
+  );
 
   const clearCart = useCallback(() => {
-    setItems([]);
-    saveLocalCache([]);
-
-    fetch("/api/cart", { method: "DELETE" }).catch(() => {});
-  }, []);
-
-  const checkout = useCallback(async (): Promise<PlacedOrder> => {
-    const res = await fetch("/api/orders", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ items }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || "Failed to place order");
+    useCartStore.getState().clearCart();
+    if (isAuthenticated) {
+      void fetch("/api/cart", { method: "DELETE" });
     }
-    setItems([]);
-    saveLocalCache([]);
-    return data.order as PlacedOrder;
-  }, [items]);
+  }, [isAuthenticated]);
 
-  const totalItems = useMemo(
-    () => items.reduce((sum, item) => sum + item.quantity, 0),
-    [items]
+  const toggleWishlist = useCallback(
+    (productId: string) => {
+      const added = useWishlistStore.getState().toggle(productId);
+      if (isAuthenticated) {
+        void pushWishlistToServer(useWishlistStore.getState().productIds);
+      }
+      return added;
+    },
+    [isAuthenticated]
   );
 
-  const subtotal = useMemo(
-    () => items.reduce((sum, item) => sum + item.price * item.quantity, 0),
-    [items]
-  );
+  const totalItems = items.reduce((sum, item) => sum + item.quantity, 0);
+  const { subtotal, shippingFee, tax, total } = calculateOrderTotals(items);
 
-  const value = useMemo(
-    () => ({
-      items,
-      totalItems,
-      subtotal,
-      isHydrated,
-      addItem,
-      increase,
-      decrease,
-      remove,
-      clearCart,
-      checkout,
-      refreshCart,
-    }),
-    [
-      items,
-      totalItems,
-      subtotal,
-      isHydrated,
-      addItem,
-      increase,
-      decrease,
-      remove,
-      clearCart,
-      checkout,
-      refreshCart,
-    ]
+  return (
+    <CartContext.Provider
+      value={{
+        items,
+        totalItems,
+        subtotal,
+        shippingFee,
+        tax,
+        total,
+        isHydrated: hasHydrated,
+        isAuthenticated,
+        addItem,
+        increase,
+        decrease,
+        remove,
+        clearCart,
+        toggleWishlist,
+        refreshSessionAndCart,
+      }}
+    >
+      {children}
+    </CartContext.Provider>
   );
-
-  return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
 }
 
 export function useCart() {
   const ctx = useContext(CartContext);
   if (!ctx) {
-    throw new Error("useCart must be used within a CartProvider");
+    throw new Error("useCart must be used within CartProvider");
   }
   return ctx;
 }
