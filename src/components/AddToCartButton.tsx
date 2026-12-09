@@ -55,7 +55,7 @@ export default function AddToCartButton({
             onClick={() => setQuantity((q) => Math.max(1, q - 1))}
             aria-label="Decrease quantity"
           >
-            -
+      
           </button>
           <span>{quantity}</span>
           <button
